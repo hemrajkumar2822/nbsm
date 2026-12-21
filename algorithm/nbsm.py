@@ -9,45 +9,6 @@ import base64
 from Crypto.Cipher import AES
 
 
-# ═══════════════════════════════════════════════════════════════════
-# NBSM — Natural Bit Sequence Matching
-#
-# Definition 1 (NBSM System):
-#   NBSM = (E, D, K, B, Φ) where:
-#     B  = bit stream of cover image,  |B| = N bits
-#     M  = secret message,             |M| = K bits
-#     K  = secret key shared between sender and receiver
-#     Φ(K, i) = traversal function: gives independent start position
-#               for the i-th message bit  (per-bit, key-dependent)
-#     E  = encode: (M, B, K) → gap list L
-#     D  = decode: (L, B, K) → M
-#
-# Correctness property:  D(E(M, B, K), B, K) = M  for all valid inputs.
-#
-# Note on single-start variant:
-#   For computational efficiency, Φ can be evaluated once and scanning
-#   proceeds continuously.  The expected gap distribution and Theorem 2
-#   capacity bound remain empirically valid under this variant, as the
-#   weak dependence between consecutive gaps satisfies the ergodic CLT.
-#
-# Encryption: AES-256-GCM (AEAD)
-#   - Confidentiality : gap list, message length, elias bit length all hidden
-#   - Integrity       : GCM tag detects any tampering
-#   - AAD binding     : SHA-256 hash and nonce are authenticated but plaintext
-#   - Hides message length from passive observers (length side-channel closed)
-#
-# Auxiliary information format (4 fields, semicolon-delimited):
-#   <sha256_hex> ; <nonce_b64> ; <tag_b64> ; <ciphertext_b64>
-#
-#   Ciphertext decrypts to:  [4 bytes: message_length_bytes]
-#                             [4 bytes: original_bit_length]
-#                             [N bytes: Elias Gamma compressed gap bytes]
-# ═══════════════════════════════════════════════════════════════════
-
-
-# ─────────────────────────────────────────────
-# ALGORITHM 1 — Bit Stream Generator
-# ─────────────────────────────────────────────
 
 def image_to_bitstream(image_path):
     """
@@ -93,33 +54,27 @@ def bits_to_message(bit_string):
     return ''.join(chars)
 
 
-# ─────────────────────────────────────────────
-# Φ — TRAVERSAL FUNCTION  (Definition 1)
-# ─────────────────────────────────────────────
-
 def phi(encryption_key, bit_index, bitstream_length):
     """
-    Φ(K, i) — Traversal function from Definition 1.
+    Φ(K, i) — Traversal function.
 
     Returns a deterministic, key-dependent, per-bit starting scan position
-    for the i-th message bit.  Both sender and receiver compute the same
-    position independently from the shared key — nothing is transmitted.
+    for the i-th message bit.
 
     Implementation:
         seed = SHA-256( key || ":" || str(i) )
         position = first 8 bytes of seed, interpreted as uint64, mod N
 
     This gives each message bit an independent, pseudorandom entry point
-    into the bit stream B, satisfying the independence assumption required
-    by the CLT argument in Theorem 2.
+    into the bit stream B.
 
     Args:
-        encryption_key   : shared secret key string (K in Definition 1)
-        bit_index        : i — index of the current message bit (0-based)
-        bitstream_length : N — total length of the cover image bit stream
+        encryption_key: shared secret key string (password)
+        bit_index: i — index of the current message bit
+        bitstream_length: N — total length of the cover image bit stream
 
     Returns:
-        Integer start position in [0, N)
+        Integer start position in [0, N]
     """
     seed_input = f"{encryption_key}:{bit_index}".encode('utf-8')
     digest = hashlib.sha256(seed_input).digest()
@@ -127,16 +82,10 @@ def phi(encryption_key, bit_index, bitstream_length):
     return position
 
 
-# ─────────────────────────────────────────────
-# SHA-256 INTEGRITY UTILITIES
-# ─────────────────────────────────────────────
 
 def compute_message_hash(message):
     """
     Compute SHA-256 hash of the original plaintext message.
-    Transmitted in auxiliary information so the receiver can verify
-    integrity of the recovered message.
-
     Returns:
         64-character lowercase hex string (256 bits)
     """
@@ -166,11 +115,11 @@ def _derive_aes_key(key_string):
     using HKDF-SHA256 (RFC 5869, extract-then-expand).
 
     Steps:
-        1. Extract  : PRK = HMAC-SHA256(salt="NBSM-AES-KEY", IKM=key_bytes)
-        2. Expand   : AES_key = HMAC-SHA256(PRK, info="gap-encryption" || 0x01)
+        1. Extract: PRK = HMAC-SHA256(salt="NBSM-AES-KEY", IKM=key_bytes)
+        2. Expand: AES_key = HMAC-SHA256(PRK, info="gap-encryption" || 0x01)
 
     Args:
-        key_string : shared secret key (any length)
+        key_string : shared secret key of any lenth
 
     Returns:
         32-byte AES key
@@ -186,24 +135,22 @@ def _derive_aes_key(key_string):
 
 def aes_encrypt(payload_bytes, key_string, associated_data=b''):
     """
-    Encrypt payload_bytes using AES-256-GCM (AEAD).
-
+    Encrypt payload_bytes using AES-256-GCM.
     AES-256-GCM provides:
-        - Confidentiality  : payload is encrypted (attacker sees nothing)
-        - Integrity        : GCM tag detects any tampering
-        - AAD binding      : associated_data is authenticated but NOT encrypted
-                             (hash is bound to ciphertext via tag — cannot be swapped)
+        - Confidentiality: payload is encrypted (attacker sees nothing)
+        - Integrity: GCM tag detects any tampering
+        - AAD binding: associated_data is authenticated but NOT encrypted (hash is bound to ciphertext via tag — cannot be swapped)
 
     Args:
-        payload_bytes   : bytes to encrypt (length header + compressed gap bytes)
-        key_string      : shared secret key string
-        associated_data : plaintext bytes that are authenticated but not encrypted
+        payload_bytes: bytes to encrypt (length header + compressed gap bytes)
+        key_string: shared secret key string (password)
+        associated_data: plaintext bytes that are authenticated but not encrypted
 
     Returns:
         (nonce, tag, ciphertext)
-        nonce      : 16 random bytes — transmitted in plaintext, not secret
-        tag        : 16-byte GCM authentication tag
-        ciphertext : encrypted payload, same length as payload_bytes
+        nonce: 16 random bytes — transmitted in plaintext, not secret
+        tag: 16-byte GCM authentication tag
+        ciphertext: encrypted payload, same length as payload_bytes
     """
     aes_key              = _derive_aes_key(key_string)
     nonce                = os.urandom(16)
@@ -222,17 +169,17 @@ def aes_decrypt(nonce, tag, ciphertext, key_string, associated_data=b''):
     was modified.
 
     Args:
-        nonce           : 16-byte nonce from sender
-        tag             : 16-byte GCM authentication tag
-        ciphertext      : encrypted bytes
-        key_string      : shared key
-        associated_data : same plaintext bytes passed during encryption
+        nonce: 16-byte nonce from sender
+        tag: 16-byte GCM authentication tag
+        ciphertext: encrypted bytes
+        key_string: shared key
+        associated_data: same plaintext bytes passed during encryption
 
     Returns:
         Decrypted plaintext bytes
 
     Raises:
-        ValueError : if GCM authentication tag verification fails
+        ValueError: if GCM authentication tag verification fails
     """
     aes_key = _derive_aes_key(key_string)
     cipher  = AES.new(aes_key, AES.MODE_GCM, nonce=nonce)
@@ -247,19 +194,9 @@ def aes_decrypt(nonce, tag, ciphertext, key_string, associated_data=b''):
     return plaintext
 
 
-# ─────────────────────────────────────────────
-# ELIAS GAMMA CODING  (Theorem 3)
-# ─────────────────────────────────────────────
-
 def elias_gamma_encode(n):
     """
     Encode a positive integer n >= 1 using Elias Gamma coding.
-
-    Codeword : floor(log2(n)) leading zeros, then binary(n)
-    Length   : |γ(n)| = 2·floor(log2(n)) + 1 bits
-
-    Theorem 3: For G ~ Geometric(0.5),
-               E[|γ(G+1)|] ≈ 2.77 bits per gap value.
     """
     if n < 1:
         raise ValueError(f"Elias Gamma requires positive integers, got {n}")
@@ -295,8 +232,6 @@ def compress_gaps(gaps):
     matched immediately).  Elias Gamma requires integers >= 1, so each
     gap is shifted by +1 before encoding.  The shift is reversed in
     decompress_gaps.
-
-    Theorem 3 basis: E[|γ(G+1)|] ≈ 2.77 bits for G ~ Geometric(0.5).
     """
     shifted = [g + 1 for g in gaps]
     return ''.join(elias_gamma_encode(g) for g in shifted)
@@ -352,13 +287,13 @@ def _bytes_to_bits(raw_bytes, original_bit_length):
 #
 #   <sha256_hex> ; <nonce_b64> ; <tag_b64> ; <ciphertext_b64>
 #
-#   sha256_hex   : 64-char hex of original plaintext (integrity, plaintext AAD)
-#   nonce_b64    : base64url of 16-byte AES-GCM nonce (plaintext, not secret)
-#   tag_b64      : base64url of 16-byte GCM authentication tag
-#   ciphertext   : AES-256-GCM encrypted payload containing:
-#                    [4 bytes big-endian] message_length_bytes
-#                    [4 bytes big-endian] original_bit_length
-#                    [remaining bytes]   Elias Gamma compressed gap bytes
+#   sha256_hex: 64-character long hex of original plaintext
+#   nonce_b64: base64url of 16-byte AES-GCM nonce
+#   tag_b64: base64url of 16-byte GCM authentication tag
+#   ciphertext: AES-256-GCM encrypted payload containing:
+#               [4 bytes big-endian] message_length_bytes
+#               [4 bytes big-endian] original_bit_length
+#               [remaining bytes]   Elias Gamma compressed gap bytes
 #
 # message_length and elias_bit_length are INSIDE the ciphertext —
 # an attacker cannot determine message length from auxiliary information.
@@ -386,10 +321,10 @@ def parse_auxiliary_information(auxiliary_string):
     Parse auxiliary information string received from sender.
 
     Returns:
-        message_hash : 64-char SHA-256 hex digest
-        nonce        : 16 raw bytes
-        tag          : 16 raw bytes (GCM auth tag)
-        ciphertext   : raw bytes (encrypted payload)
+        message_hash: 64-char SHA-256 hex digest
+        nonce: 16 raw bytes
+        tag: 16 raw bytes (GCM auth tag)
+        ciphertext: raw bytes (encrypted payload)
     """
     parts = auxiliary_string.split(';', 3)
     if len(parts) != 4:
@@ -436,6 +371,7 @@ def estimate_p_from_image(bitstream):
     # Overall E[G] = 0.5 * 1/p1 + 0.5 * 1/p0  (average over target bits)
     # NOT 1/p_match directly.
     return p1, p0
+
 
 def find_gaps(message_bits, encryption_key, bitstream):
     K = len(message_bits)
@@ -500,11 +436,11 @@ def nbsm_encode(image_path, message, encryption_key, verbose=False):
         stats                 : encoding statistics dict
     """
 
-    # ── Step 1: Generate cover image bit stream B ─────────────────────────
+    #Step 1: Generate cover image bit stream B
     bitstream = image_to_bitstream(image_path)
     N = len(bitstream)
 
-    # ── Step 2: Convert message M to bit string ───────────────────────────
+    #Step 2: Convert message M to bit string
     message_bits = message_to_bits(message)
     K = len(message_bits)
 
@@ -517,28 +453,28 @@ def nbsm_encode(image_path, message, encryption_key, verbose=False):
         print(f"[ENCODE] Capacity bound  N/2 = {N // 2:,} bits")
         print(f"[ENCODE] Message bits      : {message_bits}")
 
-    # ── Step 3: Compute SHA-256 hash of plaintext message ────────────────
+    #Step 3: Compute SHA-256 hash of plaintext message
     message_hash = compute_message_hash(message)
 
     if verbose:
         print(f"[ENCODE] SHA-256 hash      : {message_hash}")
 
-    p1, p0 = estimate_p_from_image(bitstream=bitstream)
+    # p1, p0 = estimate_p_from_image(bitstream=bitstream)
 
-    if abs(p1-p0) > 0.7:
-        raise ValueError("Image is not suitable for embeding as it has uneven bit distribution.")
+    # if abs(p1-p0) > 0.7:
+    #     raise ValueError("Image is not suitable for embeding as it has uneven bit distribution.")
 
-    # ── Step 4: Build gap list L using Φ(K, i) per message bit ───────────
+    #Step 4: Build gap list L using Φ(K, i) per message bit
     gaps, total_scanned, position_scanned  = find_gaps(message_bits=message_bits, encryption_key=encryption_key, bitstream=bitstream)
 
     if verbose:
-        print(f"[ENCODE] Bits matched      : {K}/{K}")
-        print(f"[ENCODE] Total scanned     : {total_scanned:,}")
-        print(f"[ENCODE] First 10 gaps     : {gaps[:10]}")
-        print(f"[ENCODE] Mean gap          : {np.mean(gaps):.4f}  (Theorem 1: E[G] = 2)")
-        print(f"[ENCODE] Var  gap          : {np.var(gaps):.4f}   (Theorem 1: Var[G] = 2)")
+        print(f"[ENCODE] Bits matched: {K}/{K}")
+        print(f"[ENCODE] Total scanned: {total_scanned:,}")
+        print(f"[ENCODE] First 10 gaps: {gaps[:10]}")
+        print(f"[ENCODE] Mean gap: {np.mean(gaps):.4f}  (Theorem 1: E[G] = 2)")
+        print(f"[ENCODE] Var  gap: {np.var(gaps):.4f}   (Theorem 1: Var[G] = 2)")
 
-    # ── Step 5: Compress gap list with Elias Gamma  (Theorem 3) ──────────
+    #Step 5: Compress gap list with Elias Gamma  (Theorem 3)
     compressed_bits = compress_gaps(gaps)
     elias_bits      = len(compressed_bits)
 
@@ -549,7 +485,7 @@ def nbsm_encode(image_path, message, encryption_key, verbose=False):
         print(f"[ENCODE] Overhead above H  : {elias_bits - 2 * K} bits  "
               f"(within 0.77K = {0.77 * K:.1f} bits of optimum)")
 
-    # ── Step 6: Pack sensitive fields into one payload ────────────────────
+    #Step 6: Pack sensitive fields into one payload
     #
     #   Layout:  [4 bytes: message_length_bytes]
     #            [4 bytes: original_bit_length ]
@@ -567,7 +503,7 @@ def nbsm_encode(image_path, message, encryption_key, verbose=False):
     )
     payload = length_header + gap_bytes
 
-    # ── Step 7: Encrypt payload with AES-256-GCM ─────────────────────────
+    #Step 7: Encrypt payload with AES-256-GCM
     #
     #   associated_data = SHA-256 hash of the message (transmitted in plaintext).
     #   Binding the hash to the ciphertext via GCM AAD means an attacker cannot
@@ -581,12 +517,12 @@ def nbsm_encode(image_path, message, encryption_key, verbose=False):
         print(f"[ENCODE] GCM tag           : {tag.hex()}")
         print(f"[ENCODE] Ciphertext length : {len(ciphertext)} bytes")
 
-    # ── Step 8: Build auxiliary information ──────────────────────────────
+    # Step 8: Build auxiliary information
     auxiliary_information = build_auxiliary_information(
         message_hash, nonce, tag, ciphertext
     )
 
-    # ── Statistics ───────────────────────────────────────────────────────
+    #Statistics
     stats = {
         'N_cover_bits'            : N,
         'K_message_bits'          : K,

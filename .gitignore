@@ -1,0 +1,7 @@
+# Ignore the env folder (e.g., Python virtual environment)
+env/
+.env/
+
+# Optional: Also ignore standalone .env files with API keys/secrets
+.env
+.env.*
